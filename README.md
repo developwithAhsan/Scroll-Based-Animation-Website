@@ -8,8 +8,8 @@ progress controls.
 ## Run locally
 
 ```bash
-pnpm install
-PORT=5173 BASE_PATH=/ pnpm run dev
+npm install
+npm run dev
 ```
 
 The image sequence lives in `public/frames`.

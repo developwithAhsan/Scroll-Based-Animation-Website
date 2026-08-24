@@ -9,22 +9,9 @@ import { Route, Switch, Router as WouterRouter } from 'wouter';
 
 const queryClient = new QueryClient();
 
-const importedFrames = import.meta.glob('@assets/clock-frames/frame_*.jpg', {
-  eager: true,
-  import: 'default',
-  query: '?url',
-}) as Record<string, string>;
-
-const sourceFrameUrls = Object.keys(importedFrames)
-  .sort()
-  .map((key) => importedFrames[key]);
-
-const sampledFrameUrls = sourceFrameUrls.filter((_, index) => index % 2 === 0);
-const fallbackFrames = Array.from({ length: 120 }, (_, index) =>
+const frames = Array.from({ length: 120 }, (_, index) =>
   `/frames/frame_${String(index * 2 + 1).padStart(4, '0')}.jpg`,
 );
-
-const frames = sampledFrameUrls.length ? sampledFrameUrls : fallbackFrames;
 const playbackFps = 12;
 const chapters = [
   { at: 0, label: 'The object', title: 'Time, held still.', body: 'A familiar silhouette. A different way of seeing it.' },
@@ -50,6 +37,9 @@ function Home() {
   const [progress, setProgress] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadedFrameCount, setLoadedFrameCount] = useState(0);
+  const [failedFrameCount, setFailedFrameCount] = useState(0);
+  const [preloadAttempt, setPreloadAttempt] = useState(0);
   const [hasError, setHasError] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -91,31 +81,81 @@ function Home() {
 
   const loadFrame = useCallback((index: number, display = true) => {
     const safeIndex = Math.max(0, Math.min(frames.length - 1, index));
-    if (imageCache.current[safeIndex]) {
-      if (display) {
-        frameIndex.current = safeIndex;
-        drawImage(safeIndex);
-      }
-      return;
-    }
-    const image = new Image();
-    image.src = frames[safeIndex];
-    image.onload = () => {
-      imageCache.current[safeIndex] = image;
-      if (display && safeIndex === frameIndex.current) {
-        setIsLoading(false);
-        drawImage(safeIndex);
+    if (!imageCache.current[safeIndex] || !display) return;
+    frameIndex.current = safeIndex;
+    drawImage(safeIndex);
+  }, [drawImage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let nextFrameIndex = 0;
+    const failedFrames: number[] = [];
+
+    imageCache.current = {};
+    frameIndex.current = 0;
+    setLoadedFrameCount(0);
+    setFailedFrameCount(0);
+    setHasError(false);
+    setIsLoading(true);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+
+    const preloadFrame = (index: number) => new Promise<void>((resolve) => {
+      const image = new Image();
+      image.decoding = 'async';
+      if (index === 0) image.fetchPriority = 'high';
+      image.onload = () => {
+        if (!cancelled) {
+          imageCache.current[index] = image;
+          setLoadedFrameCount((count) => count + 1);
+        }
+        resolve();
+      };
+      image.onerror = () => {
+        if (!cancelled) failedFrames.push(index);
+        resolve();
+      };
+      image.src = frames[index];
+    });
+
+    const worker = async () => {
+      while (!cancelled) {
+        const index = nextFrameIndex;
+        nextFrameIndex += 1;
+        if (index >= frames.length) return;
+        await preloadFrame(index);
       }
     };
-    image.onerror = () => {
-      if (safeIndex === 0) {
+
+    const preloadSequence = async () => {
+      await Promise.all(Array.from({ length: 8 }, worker));
+      if (cancelled) return;
+      if (failedFrames.length) {
+        setFailedFrameCount(failedFrames.length);
         setHasError(true);
         setIsLoading(false);
+        return;
       }
+      setIsLoading(false);
+      window.requestAnimationFrame(() => drawImage(0));
     };
-    imageCache.current[safeIndex] = image;
-    if (display) frameIndex.current = safeIndex;
-  }, [drawImage]);
+
+    void preloadSequence();
+    return () => {
+      cancelled = true;
+    };
+  }, [drawImage, preloadAttempt]);
+
+  useEffect(() => {
+    if (!isLoading && !hasError) return;
+    const htmlOverflow = document.documentElement.style.overflow;
+    const bodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = htmlOverflow;
+      document.body.style.overflow = bodyOverflow;
+    };
+  }, [hasError, isLoading]);
 
   const goToProgress = useCallback((nextProgress: number, smooth = true) => {
     const element = sequenceRef.current;
@@ -127,6 +167,7 @@ function Home() {
   }, []);
 
   useEffect(() => {
+    if (isLoading || hasError) return;
     const element = sequenceRef.current;
     if (!element) return;
     const onScroll = () => {
@@ -144,17 +185,15 @@ function Home() {
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onResize);
     onScroll();
-    loadFrame(0);
-    [1, 2, 12, 24].forEach((index) => loadFrame(index, false));
     return () => {
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onResize);
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
-  }, [drawImage, loadFrame]);
+  }, [drawImage, hasError, isLoading, loadFrame]);
 
   useEffect(() => {
-    if (!isPlaying) return;
+    if (!isPlaying || isLoading || hasError) return;
     playStarted.current = performance.now() - progress * 9000;
     const tick = (time: number) => {
       const elapsed = (time - playStarted.current) / 9000;
@@ -167,9 +206,10 @@ function Home() {
     return () => {
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
-  }, [goToProgress, isPlaying, progress]);
+  }, [goToProgress, hasError, isLoading, isPlaying, progress]);
 
   useEffect(() => {
+    if (isLoading || hasError) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
         event.preventDefault();
@@ -186,7 +226,7 @@ function Home() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToProgress, progress]);
+  }, [goToProgress, hasError, isLoading, progress]);
 
   const restart = () => {
     setIsPlaying(false);
@@ -197,6 +237,8 @@ function Home() {
     const distance = Math.abs(progress - chapter.at);
     return Math.max(0, 1 - distance / 0.14);
   };
+
+  const loadingProgress = Math.round((loadedFrameCount / frames.length) * 100);
 
   return (
     <div className="grain min-h-[100dvh] bg-[#12100e] text-[#eee9df]">
@@ -278,18 +320,37 @@ function Home() {
               </div>
             </div>
             {isLoading && (
-              <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#12100e]" data-testid="status-loading-sequence">
-                <div className="text-center">
-                  <div className="mx-auto mb-4 h-10 w-px origin-top bg-[#dcc18b] pulse-line" />
-                  <p className="eyebrow text-[#eee9df]/45">Loading the object</p>
+              <div className="preload-screen fixed inset-0 z-[70] flex items-center justify-center overflow-hidden bg-[#12100e] px-6" data-testid="status-loading-sequence" role="status" aria-live="polite">
+                <div className="preload-orbit" aria-hidden="true">
+                  <span className="preload-hand preload-hand-long" />
+                  <span className="preload-hand preload-hand-short" />
+                  <span className="preload-pivot" />
+                </div>
+                <div className="relative z-10 w-full max-w-[560px]">
+                  <div className="flex items-end justify-between gap-8 border-b border-[#eee9df]/15 pb-5">
+                    <div>
+                      <p className="eyebrow text-[#dcc18b]">Preparing the movement</p>
+                      <p className="mt-3 font-display text-[clamp(2.4rem,7vw,5.5rem)] leading-[.86] tracking-[-0.055em]">Every frame,<br /><em>before time moves.</em></p>
+                    </div>
+                    <span className="font-mono-custom text-2xl tabular-nums text-[#eee9df] md:text-3xl">{String(loadingProgress).padStart(2, '0')}%</span>
+                  </div>
+                  <div className="mt-6 h-px overflow-hidden bg-[#eee9df]/15" role="progressbar" aria-label="Loading animation frames" aria-valuemin={0} aria-valuemax={frames.length} aria-valuenow={loadedFrameCount}>
+                    <div className="h-full origin-left bg-[#dcc18b] transition-transform duration-300 ease-out" style={{ transform: `scaleX(${loadedFrameCount / frames.length})` }} />
+                  </div>
+                  <div className="mt-4 flex items-center justify-between font-mono-custom text-[9px] uppercase tracking-[0.16em] text-[#eee9df]/40">
+                    <span>Loading image sequence</span>
+                    <span>{String(loadedFrameCount).padStart(3, '0')} / {String(frames.length).padStart(3, '0')} frames</span>
+                  </div>
                 </div>
               </div>
             )}
             {hasError && (
-              <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#12100e]/95" data-testid="status-error-sequence">
-                <div className="text-center">
+              <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#12100e] px-6" data-testid="status-error-sequence" role="alert">
+                <div className="max-w-md text-center">
                   <p className="eyebrow text-[#c97c65]">Sequence unavailable</p>
-                  <button type="button" onClick={() => { delete imageCache.current[0]; setHasError(false); setIsLoading(true); loadFrame(0); }} className="mt-4 border-b border-[#dcc18b] pb-1 text-sm text-[#dcc18b]" data-testid="button-retry-sequence">Try again</button>
+                  <p className="mt-5 font-display text-4xl leading-none">{failedFrameCount} {failedFrameCount === 1 ? 'frame needs' : 'frames need'} another moment.</p>
+                  <p className="mt-5 text-sm leading-relaxed text-[#eee9df]/55">Check the connection and retry. Scrolling stays paused until the full movement is ready.</p>
+                  <button type="button" onClick={() => setPreloadAttempt((attempt) => attempt + 1)} className="mt-8 border-b border-[#dcc18b] pb-1 text-sm text-[#dcc18b] transition-colors hover:border-[#eee9df] hover:text-[#eee9df]" data-testid="button-retry-sequence">Load all frames again</button>
                 </div>
               </div>
             )}
