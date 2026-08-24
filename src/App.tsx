@@ -15,15 +15,17 @@ const importedFrames = import.meta.glob('@assets/clock-frames/frame_*.jpg', {
   query: '?url',
 }) as Record<string, string>;
 
-const frameUrls = Object.keys(importedFrames)
+const sourceFrameUrls = Object.keys(importedFrames)
   .sort()
   .map((key) => importedFrames[key]);
 
-const fallbackFrames = Array.from({ length: 240 }, (_, index) =>
-  `/attached_assets/clock-frames/frame_${String(index + 1).padStart(4, '0')}.jpg`,
+const sampledFrameUrls = sourceFrameUrls.filter((_, index) => index % 2 === 0);
+const fallbackFrames = Array.from({ length: 120 }, (_, index) =>
+  `/frames/frame_${String(index * 2 + 1).padStart(4, '0')}.jpg`,
 );
 
-const frames = frameUrls.length ? frameUrls : fallbackFrames;
+const frames = sampledFrameUrls.length ? sampledFrameUrls : fallbackFrames;
+const playbackFps = 12;
 const chapters = [
   { at: 0, label: 'The object', title: 'Time, held still.', body: 'A familiar silhouette. A different way of seeing it.' },
   { at: 0.22, label: 'The reveal', title: 'Turn the crown.', body: 'Follow the light around the case. Every angle is an answer.' },
@@ -225,7 +227,7 @@ function Home() {
       <main id="top">
         <section ref={sequenceRef} className="sequence-shell" aria-label="Kinetic Clock frame sequence">
           <div className="sequence-sticky">
-            <canvas ref={canvasRef} className="sequence-canvas" aria-label="A watch rotating through 240 frames" data-testid="canvas-watch-sequence" />
+            <canvas ref={canvasRef} className="sequence-canvas" aria-label={`A watch rotating through ${frames.length} frames at ${playbackFps} frames per second`} data-testid="canvas-watch-sequence" />
             <div className="sequence-vignette" />
             <div className="sequence-topwash" />
             <div className="relative z-10 flex h-full flex-col justify-between px-5 pb-7 pt-28 md:px-10 md:pb-10 md:pt-32">
@@ -238,7 +240,7 @@ function Home() {
                 </div>
                 <div className="hidden pt-1 text-right md:block">
                   <p className="eyebrow text-[#eee9df]/55">Scroll to reveal</p>
-                  <p className="mt-2 font-display text-xl italic text-[#eee9df]/80">240 frames / one object</p>
+                  <p className="mt-2 font-display text-xl italic text-[#eee9df]/80">{frames.length} frames / {playbackFps} fps</p>
                 </div>
               </div>
 
@@ -410,7 +412,7 @@ function Home() {
               <div className="grid grid-cols-2 gap-x-14 gap-y-3 self-end text-[10px] uppercase tracking-[0.15em] text-[#eee9df]/55">
                 <a href="#top" className="transition-colors hover:text-[#dcc18b]" data-testid="link-back-top">Back to top</a>
                 <button type="button" onClick={() => setIsPlaying((value) => !value)} className="text-left transition-colors hover:text-[#dcc18b]" data-testid="button-footer-play">{isPlaying ? 'Pause study' : 'Play study'}</button>
-                <span>240 frames</span>
+                <span>{frames.length} frames / {playbackFps} fps</span>
                 <span>One object</span>
               </div>
             </div>
